@@ -38,6 +38,10 @@ before copying files and asks the user to save and exit the game before retrying
 Lock life restores full health immediately when intercepting lethal damage.
 The first lethal packet in each game update calls `PlayStats::IncrementDeaths`
 and `Player::ForceSave` once. The notice shows the active character's death total.
+At the end of that update, native death-time skill cleanup removes transient
+buffs and debuffs, clears auras and duration damage, and restores health, usable
+mana, constitution, skill cooldowns and all potion/skill charges. Cleanup runs
+after damage iteration and re-evaluates resource limits after removing effects.
 See `docs/lock-life-deaths.md` for the exact-build ABI and persistence limits.
 
 MinHook sources and their full license are in `vendor/minhook/` and the packaged

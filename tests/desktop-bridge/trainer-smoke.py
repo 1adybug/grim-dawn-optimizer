@@ -87,6 +87,8 @@ def exercise(executable: Path):
             assert first["deathCount"] is None
             assert "存档死亡次数 +1" in first["features"][0]["description"]
             assert "立即回满生命" in first["features"][0]["description"]
+            assert "重生规则" in first["features"][0]["description"]
+            assert "药瓶和技能充能" in first["features"][0]["description"]
             all_off(bridge.request("trainerSetLifeMode", {"value": "lock"})["state"])
             assert bridge.request("trainerSetLifeMode", {"value": "bad"}, ok=False)["state"]["lifeMode"] == "lock"
             all_off(bridge.request("trainerToggleOverlay", ok=False)["state"])

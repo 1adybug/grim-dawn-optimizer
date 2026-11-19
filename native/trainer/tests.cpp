@@ -33,17 +33,73 @@ static float potionAmounts[2]={500,30};
 static int potionCooldowns[2]{};
 static int potionCharges[2]={1,1};
 static bool potionReady[2]={true,true},potionSupported=true;
+struct MockChargedSkill {int charges,maximum,cooldown;int recalculatedMaximum=0;};
+static MockChargedSkill healthPotionSkill{0,3,2000},manaPotionSkill{0,2,2000},evadeSkill{0,2,1000};
+static void* learnedSkills[]={&evadeSkill};
+static void* itemSkills[]={&healthPotionSkill,&manaPotionSkill};
+static EngineSkillList learnedSkillList{learnedSkills,learnedSkills+1,learnedSkills+1};
+static EngineSkillList itemSkillList{itemSkills,itemSkills+2,itemSkills+2};
+static EngineSkillList emptySkillList{};
+static bool insideEngineUpdate=false,debuffActive=false,temporaryBuffActive=false,durationDamageActive=false;
+static bool crowdControlActive=false,auraActive=false,damageFxActive=false;
+static bool resourceDebuffActive=false;
+static int recoveryCalls=0,comboCharges=0;
+static void DETOUR mockResetDeathSkills(void* self DUMMY){
+    assert(!insideEngineUpdate&&self==static_cast<char*>(activePlayer)+SkillManager);
+    ++recoveryCalls;debuffActive=false;temporaryBuffActive=false;
+}
+static void DETOUR mockDispelDuration(void* self DUMMY){
+    assert(!insideEngineUpdate&&self==activePlayer);durationDamageActive=false;crowdControlActive=false;
+}
+static void DETOUR mockClearAuras(void* self DUMMY,void* player){
+    assert(!insideEngineUpdate&&player==activePlayer&&self==static_cast<char*>(player)+AuraManager);auraActive=false;
+}
+static void DETOUR mockClearDamageFx(void* self DUMMY){assert(self==activePlayer);damageFxActive=false;}
+static void DETOUR mockClearCombo(void* self DUMMY){assert(self==activePlayer);comboCharges=0;}
+static float DETOUR mockMaxConstitution(void* self DUMMY){return 1000.f;}
+static void DETOUR mockRefreshResources(void* self DUMMY,const void* player){
+    assert(!insideEngineUpdate&&player==activePlayer&&self==static_cast<const char*>(player)+Bio);
+    resourceDebuffActive=debuffActive;
+}
+static void DETOUR mockAddConstitution(void* self DUMMY,float amount){
+    assert(self==static_cast<char*>(activePlayer)+Bio);
+    at<float>(self,0x38)=std::min(1000.f,at<float>(self,0x38)+amount);
+}
+static void* DETOUR mockSkillList(void* self DUMMY){return &learnedSkillList;}
+static void* DETOUR mockItemSkillList(void* self DUMMY){return &itemSkillList;}
+static void* DETOUR mockSubSkillList(void* self DUMMY){return &emptySkillList;}
+static int DETOUR mockSkillCharges(void* self DUMMY){return static_cast<MockChargedSkill*>(self)->charges;}
+static int DETOUR mockMaxSkillCharges(void* self DUMMY){return static_cast<MockChargedSkill*>(self)->maximum;}
+static void DETOUR mockUpdateMaxCharges(void* self DUMMY){
+    assert(!insideEngineUpdate);auto skill=static_cast<MockChargedSkill*>(self);
+    if(skill->recalculatedMaximum>0)skill->maximum=skill->recalculatedMaximum;
+}
+static void DETOUR mockNormalizeCharges(void* self DUMMY){
+    auto skill=static_cast<MockChargedSkill*>(self);
+    skill->charges=skill->charges<0?skill->maximum:std::min(skill->charges,skill->maximum);
+}
+static void DETOUR mockIncrementCharges(void* self DUMMY,uint32_t count){
+    auto skill=static_cast<MockChargedSkill*>(self);
+    skill->charges=std::min(skill->maximum,skill->charges+static_cast<int>(count));
+}
+static void DETOUR mockEndSkillCooldown(void* self DUMMY,int time){
+    assert(time==0);auto skill=static_cast<MockChargedSkill*>(self);
+    if(skill->cooldown>0)skill->charges=std::min(skill->maximum,skill->charges+1);
+    skill->cooldown=0;
+}
 static bool mockPotion(void* player,bool mana,PotionInfo& result){
     int i=mana?1:0;result.controller=player;result.recovery=potionAmounts[i];result.cooldown=potionCooldowns[i];
     int status=!potionReady[i]?4:potionCharges[i]<=0?2:potionCooldowns[i]>0?3:1;
-    result.ready=potionChargeReady(status,potionCharges[i]);return potionSupported;
+    result.ready=potionChargeReady(status,potionCharges[i]);
+    result.skill=potionSupported?(mana?&manaPotionSkill:&healthPotionSkill):nullptr;
+    return potionSupported;
 }
 static void DETOUR mockUseHealth(void* self DUMMY){assert(potionCharges[0]>0);--potionCharges[0];++potionUses[0];potionCooldowns[0]=1000;}
 static void DETOUR mockUseMana(void* self DUMMY){assert(potionCharges[1]>0);--potionCharges[1];++potionUses[1];potionCooldowns[1]=1000;}
 static void* DETOUR mockMain(void* self DUMMY){return activePlayer;}
 static void* DETOUR mockInfo(void* self DUMMY){return fakeEngine;}
 static bool DETOUR mockMultiplayer(void* self DUMMY){return multiplayer;}
-static float DETOUR mockMaxLife(void* self DUMMY){return 10000.f;}
+static float DETOUR mockMaxLife(void* self DUMMY){return resourceDebuffActive?5000.f:10000.f;}
 static float DETOUR mockMaxMana(void* self DUMMY){return 300.f;}
 static float DETOUR mockReserve(void* self DUMMY){return 40.f;}
 static float DETOUR mockDefense(void* self DUMMY){return 95.f;}
@@ -59,7 +115,9 @@ static void DETOUR mockForce(void* self DUMMY){++speedRefreshes;cachedRun=getRun
 static void DETOUR mockLife(void* self DUMMY,float amount,const void*,bool,bool){receivedDamage=amount;}
 static std::initializer_list<float> updateDamagePackets;
 static void DETOUR mockUpdate(void* self DUMMY,int){
+    insideEngineUpdate=true;
     for(float damage:updateDamagePackets)lifeHook(activePlayer TEST_EDX,damage,nullptr,false,false);
+    insideEngineUpdate=false;
 }
 static void simulateDamageUpdate(std::initializer_list<float> packets){
     updateDamagePackets=packets;
@@ -80,9 +138,19 @@ int main(){
     defenseCap=bindMock<Float>(mockDefense);objectId=bindMock<Id>(mockId);
     getPlayStats=bindMock<Ptr>(mockPlayStats);getDeaths=bindMock<Id>(mockDeaths);
     incrementDeaths=bindMock<Action>(mockIncrementDeaths);forceSave=bindMock<Action>(mockSave);
+    resetDeathSkills=bindMock<Action>(mockResetDeathSkills);dispelDurationDamage=bindMock<Action>(mockDispelDuration);
+    clearAuras=bindMock<ClearAuras>(mockClearAuras);clearDamageFx=bindMock<Action>(mockClearDamageFx);
+    clearComboCharges=bindMock<Action>(mockClearCombo);maxConstitution=bindMock<Float>(mockMaxConstitution);
+    addConstitution=bindMock<AddResource>(mockAddConstitution);
+    refreshBioResources=bindMock<RefreshResources>(mockRefreshResources);
+    getSkillList=bindMock<Ptr>(mockSkillList);getItemSkillList=bindMock<Ptr>(mockItemSkillList);getSubSkillList=bindMock<Ptr>(mockSubSkillList);
+    getSkillCharges=bindMock<Int>(mockSkillCharges);getMaxSkillCharges=bindMock<Int>(mockMaxSkillCharges);
+    incrementSkillCharges=bindMock<AddCharges>(mockIncrementCharges);probePotion=mockPotion;
+    updateMaxSkillCharges=bindMock<Action>(mockUpdateMaxCharges);
+    normalizeSkillCharges=bindMock<Action>(mockNormalizeCharges);
     originalRun=bindMock<Cap>(mockCap);originalAbsoluteRun=bindMock<Cap>(mockAbsoluteCap);originalGetRun=bindMock<RunGetter>(mockRun);
     originalAttack=bindMock<Cap>(mockCap);originalCast=bindMock<Cap>(mockCap);
-    forceSpeed=bindMock<decltype(forceSpeed)>(mockForce);refreshCooldown=bindMock<SkillEnd>(mockEnd);endCooldown=bindMock<SkillEnd>(mockEnd);
+    forceSpeed=bindMock<decltype(forceSpeed)>(mockForce);refreshCooldown=bindMock<SkillEnd>(mockEnd);endCooldown=bindMock<SkillEnd>(mockEndSkillCooldown);
     originalLife=bindMock<SubLife>(mockLife);originalMana=bindMock<SubMana>(mockMana);
     originalUpdate=bindMock<Update>(mockUpdate);isGameTimePaused=[](){return false;};
     getFactionMgr=bindMock<Ptr>(mockFaction);isFoe=bindMock<IsFoe>(mockFoe);
@@ -185,6 +253,7 @@ int main(){
     assert(receivedDamage==-1&&at<double>(playerMemory,Bio+0x20)==10000);
     assert(playerDeaths==14&&state.deathCount==14&&deathIncrements==2&&saveRequests==2);
     assert(state.lifeTriggers==triggers+2);
+    assert(recoveryCalls==1); // Five packets complete one recovery after the engine update.
 
     // Ordinary follow-up hits in later updates still pass through without counting.
     simulateDamageUpdate({10,10,10,10});
@@ -228,6 +297,46 @@ int main(){
     assert(state.fault==EXCEPTION_ACCESS_VIOLATION&&state.applied==0&&effects==0&&playerDeaths==24&&saveRequests==4);
     lifeHook(playerMemory TEST_EDX,200,nullptr,false,false);assert(receivedDamage==200&&saveRequests==4);
     statsFault=false;state.fault=0;state.lifeMode=Infinite;state.requested=0;maintainPlayer();
+
+    // A complete recovery uses post-cleanse limits and restores every charge.
+    state.lifeMode=PreventDeath;state.requested=Life;
+    at<double>(playerMemory,Bio+0x20)=100;at<float>(playerMemory,Bio+0x3c)=5;
+    at<float>(playerMemory,Bio+0x44)=20;at<float>(playerMemory,Bio+0x38)=25;
+    resourceDebuffActive=debuffActive=temporaryBuffActive=durationDamageActive=crowdControlActive=auraActive=damageFxActive=true;
+    comboCharges=4;healthPotionSkill={-1,1,2000,3};manaPotionSkill={0,1,2000,2};evadeSkill={5,2,0};
+    maintainPlayer();int recoveriesBefore=recoveryCalls;uint32_t deathsBefore=playerDeaths;
+    simulateDamageUpdate({20000,20000,20000,20000,20000});
+    assert(recoveryCalls==recoveriesBefore+1&&playerDeaths==deathsBefore+1);
+    assert(!debuffActive&&!temporaryBuffActive&&!durationDamageActive&&!crowdControlActive&&!auraActive&&!damageFxActive);
+    assert(comboCharges==0&&at<double>(playerMemory,Bio+0x20)==10000);
+    assert(at<float>(playerMemory,Bio+0x3c)==260&&at<float>(playerMemory,Bio+0x44)==0&&at<float>(playerMemory,Bio+0x38)==1000);
+    for(auto skill:{&healthPotionSkill,&manaPotionSkill,&evadeSkill})assert(skill->charges==skill->maximum&&skill->cooldown==0);
+    assert(healthPotionSkill.charges==3&&manaPotionSkill.charges==2);
+    debuffActive=true;healthPotionSkill={0,3,2000};simulateDamageUpdate({10});
+    assert(debuffActive&&healthPotionSkill.charges==0&&recoveryCalls==recoveriesBefore+1);
+    debuffActive=false;
+
+    // Disconnect/disable, expiry and a different character cancel pending recovery.
+    for(int cancel:{0,1,2,3,4}){
+        state.heartbeat=GetTickCount64();state.requested=Life;activePlayer=playerMemory;multiplayer=false;
+        at<double>(playerMemory,Bio+0x20)=100;simulateDamageUpdate({});
+        lifeHook(playerMemory TEST_EDX,200,nullptr,false,false);
+        assert(pendingLifeRecovery==playerMemory);
+        int completed=recoveryCalls;
+        if(cancel==0)state.requested=0;
+        if(cancel==1)state.heartbeat=GetTickCount64()-4000;
+        if(cancel==2)activePlayer=enemyMemory;
+        if(cancel==3)multiplayer=true;
+        if(cancel==4)at<double>(playerMemory,Bio+0x20)=0;
+        maintainPlayer();assert(recoveryCalls==completed&&pendingLifeRecovery==nullptr);
+    }
+    multiplayer=false;state.heartbeat=GetTickCount64();activePlayer=playerMemory;
+    at<double>(playerMemory,Bio+0x20)=100;state.requested=Life;maintainPlayer();
+    itemSkillList.end=reinterpret_cast<void**>(reinterpret_cast<uintptr_t>(itemSkills)-sizeof(void*));
+    simulateDamageUpdate({200});
+    assert(state.fault==ERROR_INVALID_DATA&&state.applied==0&&pendingLifeRecovery==nullptr);
+    itemSkillList.end=itemSkills+2;
+    state.fault=0;state.lifeMode=Infinite;state.requested=0;maintainPlayer();
 
     assert(availableMana(300,40)==260 && availableMana(300,400)==0 && availableMana(300,-1)==300);
     assert(availableMana(300,std::numeric_limits<float>::quiet_NaN())==0);
@@ -311,5 +420,5 @@ int main(){
     assert(!enqueueOverlayAction(&state,DisableAll,0,0)&&state.uiDropped==1);
     assert(state.uiActions[0].type==SetMovement&&state.uiActions[31].value==4);
     state.uiRead=32;assert(enqueueOverlayAction(&state,DisableAll,0,0)&&state.uiActions[0].type==DisableAll);
-    std::cout<<"PASS: resources/reserved mana; movement multipliers; independent speeds/cache restore; lock life instant refill, one death per update, native totals/save requests, switches/overflow/fault; normal damage/healing; no revival; auto potions and charges; local-only/expiry/multiplayer; retired flags; v7 ABI ("<<sizeof(void*)*8<<" bit).\n";
+    std::cout<<"PASS: resources/reserved mana; movement multipliers; independent speeds/cache restore; lock life respawn recovery (debuff/aura/DoT/control/resources/cooldowns/charges), deferred cleanup, one death per update, switches/cancellation/overflow/fault; normal damage/healing; no revival; auto potions; local-only/expiry/multiplayer; retired flags; v7 ABI ("<<sizeof(void*)*8<<" bit).\n";
 }

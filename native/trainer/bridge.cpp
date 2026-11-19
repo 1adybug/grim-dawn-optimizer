@@ -16,12 +16,14 @@
 #define DUMMY
 constexpr size_t Bio=0xee0,Combat=0x530,SkillManager=0x850,SkillOwner=0x30,Attacker=0x16c,Parent=8,Attr=0x20,AbsoluteRunMode=0x26b3;
 constexpr size_t ModifierVtable=0x79c6b8,ModifierRecovery=0x8c,ModifierConvert=0xf0,HealIncrease=0x1ac,LookupSkillRva=0x19d40;
+constexpr size_t AuraManager=0xca0;
 #else
 #define CALL __thiscall
 #define DETOUR __fastcall
 #define DUMMY ,void* unusedEdx
 constexpr size_t Bio=0xa18,Combat=0x3dc,SkillManager=0x600,SkillOwner=0x24,Attacker=0xf4,Parent=4,Attr=0x1c,AbsoluteRunMode=0x1cbb;
 constexpr size_t ModifierVtable=0x6164bc,ModifierRecovery=0x7c,ModifierConvert=0xe0,HealIncrease=0x184,LookupSkillRva=0xd4a0;
+constexpr size_t AuraManager=0x88c;
 #include "exports32.h"
 #endif
 
@@ -35,6 +37,7 @@ static void** rootEngine=nullptr;
 static void* localPlayer=nullptr;
 static LONG effects=0,movementMultiplier=2,lifeMode=Infinite;
 static volatile LONG lifeLockTriggeredThisUpdate=0;
+static void* pendingLifeRecovery=nullptr;
 template<class T> T sym(HMODULE m,const char* name){
 #ifndef _WIN64
     for(auto& pair:ExportNames32)if(strcmp(pair.x64,name)==0){name=pair.x86;break;}
@@ -63,6 +66,10 @@ using SkillLookup=void*(CALL*)(void*,uint32_t);
 using ModifierRead=void(CALL*)(void*,void*,bool);
 using ModifierReadLevel=void(CALL*)(void*,void*,int,bool,bool,bool);
 using ModifierDestroy=void*(CALL*)(void*,unsigned);
+using AddResource=void(CALL*)(void*,float);
+using AddCharges=void(CALL*)(void*,uint32_t);
+using ClearAuras=void(CALL*)(void*,void*);
+using RefreshResources=void(CALL*)(void*,const void*);
 static Ptr getHotSlots,getHealthSlot,getManaSlot;
 static Id getSlotSkillId,getSkillLevel;
 static Int getSlotCooldown,getSlotStatus,getSkillCharges;
@@ -80,6 +87,16 @@ static Id objectId;
 static Ptr getPlayStats;
 static Id getDeaths;
 static Action incrementDeaths,forceSave;
+static Action resetDeathSkills,dispelDurationDamage,clearDamageFx,clearComboCharges;
+static Float maxConstitution;
+static AddResource addConstitution;
+static ClearAuras clearAuras;
+static RefreshResources refreshBioResources;
+static Ptr getSkillList,getItemSkillList,getSubSkillList;
+static Int getMaxSkillCharges;
+static Action updateMaxSkillCharges;
+static Action normalizeSkillCharges;
+static AddCharges incrementSkillCharges;
 static IsFoe isFoe;
 static SkillEnd endCooldown;
 static SkillEnd refreshCooldown;
@@ -119,6 +136,7 @@ static void triggerLifeLock(void* player){
         ++hits[0];
         // One game update can apply several lethal damage components.
         if(InterlockedExchange(&lifeLockTriggeredThisUpdate,1)!=0)return;
+        pendingLifeRecovery=player;
         void* stats=getPlayStats(player);
         if(!stats){bridgeFault(ERROR_INVALID_DATA);return;}
         if(getDeaths(stats)!=UINT32_MAX){
@@ -135,7 +153,7 @@ struct ModifierBuffer {
     ModifierBuffer(){at<void*>(data,0)=reinterpret_cast<char*>(game)+ModifierVtable;}
     ~ModifierBuffer(){auto table=at<void**>(data,0);reinterpret_cast<ModifierDestroy>(table[0])(data,0);}
 };
-struct PotionInfo {void* controller=nullptr;float recovery=0;int cooldown=0;bool ready=false;};
+struct PotionInfo {void* controller=nullptr;float recovery=0;int cooldown=0;bool ready=false;void* skill=nullptr;};
 static float potionRecovery(void* player,void* skill,bool mana){
     ModifierBuffer current,base;
     readModifiers(skill,current.data,true);
@@ -160,12 +178,63 @@ static bool enginePotion(void* player,bool mana,PotionInfo& result){
     void* skill=lookupSkill(manager,id);if(!skill)return false;
     auto rtti=reinterpret_cast<Ptr>(at<void**>(skill,0)[0]);
     if(rtti(skill)!=potionClass())return false;
+    result.skill=skill;
     result.cooldown=getSlotCooldown(slot);
     result.ready=potionChargeReady(getSlotStatus(slot),getSkillCharges(skill));
     result.recovery=potionRecovery(player,skill,mana);
     return result.recovery>0;
 }
 static bool(*probePotion)(void*,bool,PotionInfo&)=enginePotion;
+struct EngineSkillList {void** begin;void** end;void** capacity;};
+static_assert(sizeof(EngineSkillList)==3*sizeof(void*));
+static void restoreSkillCharges(void* skill){
+    if(!skill)return;
+    updateMaxSkillCharges(skill);
+    normalizeSkillCharges(skill);
+    // Call the base export directly: charge potions override EndCooldown with a no-op.
+    endCooldown(skill,0);
+    int maximum=getMaxSkillCharges(skill),current=getSkillCharges(skill);
+    if(maximum<0||current<0||current>maximum)RaiseException(ERROR_INVALID_DATA,EXCEPTION_NONCONTINUABLE,0,nullptr);
+    if(current<maximum)incrementSkillCharges(skill,static_cast<uint32_t>(maximum-current));
+}
+static void restoreSkillList(void* manager,Ptr getList){
+    auto list=static_cast<const EngineSkillList*>(getList(manager));
+    if(!list)RaiseException(ERROR_INVALID_DATA,EXCEPTION_NONCONTINUABLE,0,nullptr);
+    uintptr_t begin=reinterpret_cast<uintptr_t>(list->begin),end=reinterpret_cast<uintptr_t>(list->end);
+    if(end<begin||(end-begin)%sizeof(void*)!=0||(end-begin)/sizeof(void*)>16384)
+        RaiseException(ERROR_INVALID_DATA,EXCEPTION_NONCONTINUABLE,0,nullptr);
+    for(auto entry=list->begin;entry!=list->end;++entry)restoreSkillCharges(*entry);
+}
+static void recoverRespawnState(void* player){
+    void* manager=static_cast<char*>(player)+SkillManager;
+    // Run after the engine update, when damage and buff collections are idle.
+    resetDeathSkills(manager);
+    clearAuras(static_cast<char*>(player)+AuraManager,player);
+    dispelDurationDamage(player);
+    clearDamageFx(player);
+    clearComboCharges(player);
+    refreshBioResources(static_cast<char*>(player)+Bio,player);
+    restoreSkillList(manager,getSkillList);
+    restoreSkillList(manager,getItemSkillList);
+    restoreSkillList(manager,getSubSkillList);
+    for(bool mana:{false,true}){
+        PotionInfo potion;
+        probePotion(player,mana,potion);
+        restoreSkillCharges(potion.skill);
+    }
+    // Removing curses and auras can change resource limits and reservations.
+    float healthLimit=maxLife(player),manaLimit=availableMana(maxMana(player),reserveMana(player));
+    float constitutionLimit=maxConstitution(player),constitution=at<float>(player,Bio+0x38);
+    if(!std::isfinite(healthLimit)||healthLimit<=0||!std::isfinite(constitutionLimit)
+       ||constitutionLimit<0||!std::isfinite(constitution))
+        RaiseException(ERROR_INVALID_DATA,EXCEPTION_NONCONTINUABLE,0,nullptr);
+    restoreFullLife(player,healthLimit);
+    at<float>(player,Bio+0x3c)=manaLimit;
+    at<float>(player,Bio+0x44)=0;
+    addConstitution(static_cast<char*>(player)+Bio,std::max(0.f,constitutionLimit-constitution));
+    forceSpeed(player);
+    lastPotionCheck=0;lastPotionAttempt[0]=lastPotionAttempt[1]=0;
+}
 static void servicePotions(void* player,float hp,float usableMana,bool allowActions,uint64_t now){
     if(!(effects&(AutoHealth|AutoMana))){lastPotionCheck=0;return;}
     double life=at<double>(player,Bio+0x20);
@@ -204,8 +273,13 @@ static void maintainPlayer(bool allowActions=true){
     shared->status=multi?3:player?2:1;
     // Recalculate the engine's movement cache on enable, disable, expiry and player changes.
     if(active && (((old^effects)&SpeedFeatures) || (changedPlayer&&(effects&SpeedFeatures)) || ((effects&MoveSpeed)&&oldMultiplier!=movementMultiplier)))forceSpeed(active);
-    if(changedPlayer){lastPotionCheck=0;lastPotionAttempt[0]=lastPotionAttempt[1]=0;}
+    if(changedPlayer){lastPotionCheck=0;lastPotionAttempt[0]=lastPotionAttempt[1]=0;pendingLifeRecovery=nullptr;}
     if(!player){shared->player=0;shared->deathCount=0;return;}
+    if(pendingLifeRecovery){
+        void* recoveringPlayer=pendingLifeRecovery;pendingLifeRecovery=nullptr;
+        if(recoveringPlayer==player&&on(Life)&&lifeMode==PreventDeath&&at<double>(player,Bio+0x20)>0)
+            recoverRespawnState(player);
+    }
     // Resources remain temporary; only lock-life deaths request native persistence.
     void* stats=getPlayStats(player);shared->deathCount=stats?getDeaths(stats):0;
     float hp=maxLife(player),mp=availableMana(maxMana(player),reserveMana(player));
@@ -323,6 +397,21 @@ static bool install(){
     getDeaths=sym<Id>(game,"?GetNumberOfDeaths@PlayStats@GAME@@QEBAIXZ");
     incrementDeaths=sym<Action>(game,"?IncrementDeaths@PlayStats@GAME@@QEAAXXZ");
     forceSave=sym<Action>(game,"?ForceSave@Player@GAME@@QEAAXXZ");
+    resetDeathSkills=sym<Action>(game,"?ImDead@SkillManager@GAME@@QEAAXXZ");
+    dispelDurationDamage=sym<Action>(game,"?DispelDamageOverTime@Character@GAME@@UEAAXXZ");
+    clearDamageFx=sym<Action>(game,"?ClearDamageFxs@Character@GAME@@QEAAXXZ");
+    clearComboCharges=sym<Action>(game,"?ClearComboCharges@Character@GAME@@QEAAXXZ");
+    clearAuras=sym<ClearAuras>(game,"?Clear@AuraManager@GAME@@QEAAXAEAVActor@2@@Z");
+    maxConstitution=sym<Float>(game,"?GetConstitutionLimit@Character@GAME@@QEBAMXZ");
+    addConstitution=sym<AddResource>(game,"?AddConstitutionFast@CharacterBio@GAME@@QEAAXM@Z");
+    refreshBioResources=sym<RefreshResources>(game,"?UpdateResources@CharacterBio@GAME@@IEAAXAEBVCharacter@2@@Z");
+    getSkillList=sym<Ptr>(game,"?GetSkillList@SkillManager@GAME@@QEBAAEBV?$vector@PEAVSkill@GAME@@@mem@@XZ");
+    getItemSkillList=sym<Ptr>(game,"?GetItemSkillList@SkillManager@GAME@@QEBAAEBV?$vector@PEAVSkill@GAME@@@mem@@XZ");
+    getSubSkillList=sym<Ptr>(game,"?GetSubSkillsList@SkillManager@GAME@@QEBAAEBV?$vector@PEAVSkill@GAME@@@mem@@XZ");
+    getMaxSkillCharges=sym<Int>(game,"?GetMaxCooldownCharges@Skill@GAME@@UEBAHXZ");
+    updateMaxSkillCharges=sym<Action>(game,"?UpdateMaxCooldownCharges@Skill@GAME@@MEAAXXZ");
+    normalizeSkillCharges=sym<Action>(game,"?UpdateCooldownCharges@Skill@GAME@@MEAAXXZ");
+    incrementSkillCharges=sym<AddCharges>(game,"?IncrementCooldownCharge@Skill@GAME@@IEAAXI@Z");
     getFactionMgr=sym<Ptr>(game,"?GetFactionManager@GameEngine@GAME@@QEAAPEAVFactionManager@2@XZ");
     isFoe=sym<IsFoe>(game,"?IsFoe@FactionManager@GAME@@QEAA_NPEAVCharacter@2@0_N@Z");
     endCooldown=sym<SkillEnd>(game,"?EndCooldown@Skill@GAME@@UEAAXH@Z");
@@ -350,6 +439,9 @@ static bool install(){
     if(!getHotSlots||!getHealthSlot||!getManaSlot||!getSlotSkillId||!getSlotCooldown||!getSlotStatus||!getSkillCharges||!useHealthPotion||!useManaPotion
        ||!objectManager||!potionClass||!potionSlotVtable||!getSkillLevel||!readModifiers||!readModifiersLevel||!isGameTimePaused)return false;
     if(!getPlayStats||!getDeaths||!incrementDeaths||!forceSave)return false;
+    if(!resetDeathSkills||!dispelDurationDamage||!clearDamageFx||!clearComboCharges||!clearAuras
+       ||!maxConstitution||!addConstitution||!refreshBioResources||!getSkillList||!getItemSkillList||!getSubSkillList
+       ||!getMaxSkillCharges||!updateMaxSkillCharges||!normalizeSkillCharges||!incrementSkillCharges)return false;
     if(!gameEngine||!rootEngine||!getMain||!getGameInfo||!isMultiplayer||!maxLife||!maxMana||!reserveMana||!defenseCap||!objectId||!getFactionMgr||!isFoe||!endCooldown||!refreshCooldown||!forceSpeed||!originalRun||!originalAbsoluteRun)return false;
     Hook hooks[]={
         HOOK("?Update@GameEngine@GAME@@QEAAXH@Z",updateHook,originalUpdate),
