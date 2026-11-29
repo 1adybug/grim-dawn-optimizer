@@ -46,9 +46,10 @@ static_assert(offsetof(SharedState,lifeMode)==40);
 static_assert(offsetof(SharedState,lifeTriggers)==44);
 constexpr uint32_t Magic=0x43444731, Protocol=7;
 constexpr size_t MappingSize=4096;
-// Bits 32 and 64 are retired. Life now owns health, armor and resistance protection.
-enum Feature { Life=1, Mana=2, Kill=4, MoveSpeed=8, Cooldown=16, AttackSpeed=128, CastSpeed=256, AutoHealth=512, AutoMana=1024 };
-constexpr LONG AllFeatures=1951, SpeedFeatures=MoveSpeed|AttackSpeed|CastSpeed;
+// Bits 32 and 64 are retired.
+enum Feature { Life=1, Mana=2, Kill=4, MoveSpeed=8, Cooldown=16, AttackSpeed=128, CastSpeed=256, AutoHealth=512, AutoMana=1024, MaxResistance=2048 };
+constexpr LONG AllFeatures=Life|Mana|Kill|MoveSpeed|Cooldown|AttackSpeed|CastSpeed|AutoHealth|AutoMana|MaxResistance;
+constexpr LONG SpeedFeatures=MoveSpeed|AttackSpeed|CastSpeed;
 inline LONG validMultiplier(LONG value){return value==2||value==4||value==8||value==16?value:2;}
 enum LifeMode { Infinite=0, PreventDeath=1 };
 enum OverlayActionType { SetFeature=1, SetLifeMode=2, SetMovement=3, DisableAll=4 };

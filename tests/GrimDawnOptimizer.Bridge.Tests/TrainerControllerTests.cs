@@ -30,7 +30,7 @@ public sealed class TrainerControllerTests
         Assert.Equal("lock", session.LifeMode);
         Assert.Equal(7u, controller.Snapshot().LifeTriggers);
         Assert.Equal(42u, controller.Snapshot().DeathCount);
-        fixture.Hotkeys.Trigger(10);
+        fixture.Hotkeys.Trigger(12);
         var opened = controller.Snapshot();
         Assert.Equal(1, opened.OverlayRevision);
         Assert.False(opened.Features[0].Enabled);
@@ -38,7 +38,7 @@ public sealed class TrainerControllerTests
         Assert.Equal(2, controller.Snapshot().OverlayRevision);
         await controller.ExecuteAsync("trainerDisconnect", Payload(new { }));
         Assert.Null(controller.Snapshot().DeathCount);
-        fixture.Hotkeys.Trigger(10);
+        fixture.Hotkeys.Trigger(12);
         Assert.Equal(2, controller.Snapshot().OverlayRevision);
     }
 
@@ -49,15 +49,16 @@ public sealed class TrainerControllerTests
         var session = new FakeSession();
         using var controller = fixture.Controller(() => session);
         await controller.ExecuteAsync("trainerConnect", Payload(new { }));
-        session.OverlayActions.AddRange([new(2, 0, 1), new(3, 0, 8), new(1, 1, 1)]);
+        session.OverlayActions.AddRange([new(2, 0, 1), new(3, 0, 8), new(1, 1, 1), new(1, 2048, 1)]);
         controller.Poll();
         Assert.Equal("lock", session.LifeMode);
         Assert.Equal(8, session.Multiplier);
-        Assert.Equal(1, session.Requested);
+        Assert.Equal(1 | 2048, session.Requested);
         var saved = new TrainerSettings(fixture.PreferencePath, false);
-        Assert.Equal("lock", saved.LifeMode); Assert.Equal(8, saved.MovementMultiplier); Assert.Equal(1, saved.EnabledFeatures);
+        Assert.Equal("lock", saved.LifeMode); Assert.Equal(8, saved.MovementMultiplier); Assert.Equal(1 | 2048, saved.EnabledFeatures);
         session.OverlayActions.Add(new(4, 0, 0)); controller.Poll();
-        Assert.Equal(0, session.Requested); Assert.False(controller.Snapshot().Features[0].Enabled);
+        Assert.Equal(0, session.Requested);
+        Assert.All(controller.Snapshot().Features, feature => Assert.False(feature.Enabled));
     }
 
     [Fact]
@@ -69,7 +70,7 @@ public sealed class TrainerControllerTests
         Assert.Equal("disconnected", before.Status);
         Assert.False(before.Connected);
         Assert.Null(before.Health);
-        Assert.Equal(9, before.Features.Count);
+        Assert.Equal(10, before.Features.Count);
         Assert.All(before.Features, item => Assert.False(item.Requested || item.Applied || item.Pending));
         await controller.ExecuteAsync("trainerSetMovementMultiplier", Payload(new { value = 4 }));
         await Assert.ThrowsAsync<ArgumentException>(() => controller.ExecuteAsync("trainerSetMovementMultiplier", Payload(new { value = 3 })));
@@ -136,7 +137,10 @@ public sealed class TrainerControllerTests
         fixture.Hotkeys.Trigger(1);
         fixture.Hotkeys.Trigger(2);
         Assert.Equal(3, session.Requested);
-        fixture.Hotkeys.Trigger(12);
+        fixture.Hotkeys.Trigger(10);
+        Assert.Equal(3 | 2048, session.Requested);
+        Assert.Equal(0, session.OverlayToggles);
+        fixture.Hotkeys.Trigger(11);
         Assert.Equal(0, session.Requested);
         await controller.ExecuteAsync("trainerDisconnect", default);
         fixture.Hotkeys.Trigger(1); // A queued shortcut from the old generation.
@@ -191,7 +195,7 @@ public sealed class TrainerControllerTests
         Assert.Equal("fault", controller.Snapshot().Status);
         Assert.NotNull(controller.Snapshot().Error);
         Assert.Equal(0, session.Requested);
-        fixture.Hotkeys.Trigger(12);
+        fixture.Hotkeys.Trigger(11);
         Assert.Equal(0, session.Requested);
         session.Connected = false;
         controller.Poll();
@@ -304,7 +308,7 @@ public sealed class TrainerControllerTests
     {
         using var fixture = new Fixture();
         fixture.SelectPath();
-        fixture.Hotkeys.Warning = "Ctrl+Alt+F12 被占用";
+        fixture.Hotkeys.Warning = "Ctrl+Alt+F11 被占用";
         var session = new FakeSession { Runtime = Ready() with { Health = double.NaN, MaxHealth = float.PositiveInfinity, Mana = float.NegativeInfinity } };
         using var controller = fixture.Controller(() => session);
         await controller.ExecuteAsync("trainerConnect", default);
@@ -390,7 +394,7 @@ public sealed class TrainerControllerTests
         File.WriteAllText(fixture.PreferencePath, "{");
         Assert.NotNull(new TrainerSettings(fixture.PreferencePath, false).LoadWarning);
         Assert.Equal(TrainerFeatures.Mask, TrainerFeatures.All.Aggregate(0, (mask, feature) => mask | feature.Flag));
-        Assert.Equal(9, TrainerFeatures.All.Select(x => x.Id).Distinct().Count());
+        Assert.Equal(10, TrainerFeatures.All.Select(x => x.Id).Distinct().Count());
     }
 
     [Fact]

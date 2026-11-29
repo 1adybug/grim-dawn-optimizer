@@ -5,6 +5,7 @@
 #pragma comment(lib,"user32.lib")
 #include "../../vendor/minhook/include/MinHook.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <cstdio>
@@ -56,6 +57,8 @@ using SubMana=void(CALL*)(void*,float);
 using SkillStart=void(CALL*)(void*,bool);
 using SkillEnd=void(CALL*)(void*,int);
 using DefProcess=void(CALL*)(void*,void*,void*,void*,float);
+using DefenseConstructor=void*(CALL*)(void*,uint32_t,float);
+using AddDefense=void(CALL*)(void*,void*);
 using ArmorCalc=float(CALL*)(void*,float,float,float,float);
 using IsFoe=bool(CALL*)(void*,void*,void*,bool);
 using Id=uint32_t(CALL*)(void*);
@@ -106,7 +109,11 @@ static RunGetter originalGetRun;
 static SubLife originalLife;
 static SubMana originalMana;
 static SkillStart originalCooldown;
-static DefProcess originalAbs,originalDur;
+static DefProcess originalProcessDefense,originalAbs,originalDur;
+static DefenseConstructor constructAbsDefense;
+static Ptr cloneAbsDefense,getDefenseList;
+static AddDefense addDefense;
+static void* absDefenseVtable;
 static ArmorCalc originalArmor;
 static void(CALL*forceSpeed)(void*);
 static uint64_t hits[9]{},lastPotionAttempt[2]{},lastPotionCheck=0;
@@ -185,8 +192,8 @@ static bool enginePotion(void* player,bool mana,PotionInfo& result){
     return result.recovery>0;
 }
 static bool(*probePotion)(void*,bool,PotionInfo&)=enginePotion;
-struct EngineSkillList {void** begin;void** end;void** capacity;};
-static_assert(sizeof(EngineSkillList)==3*sizeof(void*));
+struct EnginePointerList {void** begin;void** end;void** capacity;};
+static_assert(sizeof(EnginePointerList)==3*sizeof(void*));
 static void restoreSkillCharges(void* skill){
     if(!skill)return;
     updateMaxSkillCharges(skill);
@@ -198,7 +205,7 @@ static void restoreSkillCharges(void* skill){
     if(current<maximum)incrementSkillCharges(skill,static_cast<uint32_t>(maximum-current));
 }
 static void restoreSkillList(void* manager,Ptr getList){
-    auto list=static_cast<const EngineSkillList*>(getList(manager));
+    auto list=static_cast<const EnginePointerList*>(getList(manager));
     if(!list)RaiseException(ERROR_INVALID_DATA,EXCEPTION_NONCONTINUABLE,0,nullptr);
     uintptr_t begin=reinterpret_cast<uintptr_t>(list->begin),end=reinterpret_cast<uintptr_t>(list->end);
     if(end<begin||(end-begin)%sizeof(void*)!=0||(end-begin)/sizeof(void*)>16384)
@@ -350,7 +357,56 @@ static void DETOUR cooldownHook(void* s DUMMY,bool b){
     }
     originalCooldown(s,b);
 }
+
+// CombatAttributeType values shared by the two supported builds, in order:
+// physical, pierce, cold, fire, acid/poison, lightning, vitality, chaos, aether, bleeding.
+// The engine also uses these damage resistances for the corresponding damage over time.
+constexpr std::array<uint32_t,10> DamageResistanceTypes{2,4,5,6,7,8,9,10,11,15};
+constexpr size_t AttributeTypeOffset=sizeof(void*);
+
+static void addMissingDamageResistances(void* accumulator){
+    std::array<bool,16> present{};
+    const auto* list=static_cast<const EnginePointerList*>(getDefenseList(accumulator));
+    for(auto entry=list->begin;entry!=list->end;++entry){
+        if(!*entry||at<void*>(*entry,0)!=absDefenseVtable)continue;
+        const auto type=at<uint32_t>(*entry,AttributeTypeOffset);
+        if(type<present.size())present[type]=true;
+    }
+    for(uint32_t type:DamageResistanceTypes){
+        if(present[type])continue;
+        // Zero-valued resistances can be absent from the accumulator. Seed them
+        // before the game merges modifiers. Clone uses the game's own allocator.
+        alignas(void*) unsigned char attribute[0x38]{};
+        constructAbsDefense(attribute,type,0.f);
+        addDefense(accumulator,cloneAbsDefense(attribute));
+    }
+}
+
+static void DETOUR processDefenseHook(void* accumulator DUMMY,void* owner,void* reduction,void* scale,float arg){
+    if(owner==localPlayer&&on(MaxResistance))addMissingDamageResistances(accumulator);
+    originalProcessDefense(accumulator,owner,reduction,scale,arg);
+}
+
+static void raiseDamageResistance(void* attr,void* owner){
+    auto type=at<uint32_t>(attr,AttributeTypeOffset);
+    if(std::find(DamageResistanceTypes.begin(),DamageResistanceTypes.end(),type)==DamageResistanceTypes.end())return;
+
+    const float cap=defenseCap(owner)+at<float>(attr,Attr+0xc);
+    if(!std::isfinite(cap)||cap<=0.f)return;
+    const float target=std::min(100.f,cap);
+    float& value=at<float>(attr,Attr);
+    float& modifier=at<float>(attr,Attr+8);
+    const float total=value+std::abs(value)*modifier*.01f;
+    if(std::isfinite(total)&&total<target){
+        // Substitute the combined value in this transient accumulator. The
+        // original Process still applies scaling, enemy reductions and the cap.
+        value=target;
+        modifier=0.f;
+    }
+}
+
 static void DETOUR absHook(void* attr DUMMY,void* owner,void* reduction,void* scale,float arg){
+    if(owner==localPlayer&&on(MaxResistance))raiseDamageResistance(attr,owner);
     originalAbs(attr,owner,reduction,scale,arg);
     if(owner==localPlayer&&infiniteLife()){
         float cap=defenseCap(owner)+at<float>(attr,Attr+0xc);
@@ -392,6 +448,11 @@ static bool install(){
     maxMana=sym<Float>(game,"?GetManaLimit@Character@GAME@@QEBA?BMXZ");
     reserveMana=sym<Float>(game,"?GetReserveMana@Character@GAME@@QEBA?BMXZ");
     defenseCap=sym<Float>(game,"?GetDefenseAttributeCap@Player@GAME@@UEBAMXZ");
+    constructAbsDefense=sym<DefenseConstructor>(game,"??0CombatAttributeAbsDefense@GAME@@QEAA@W4CombatAttributeType@1@M@Z");
+    cloneAbsDefense=sym<Ptr>(game,"?Clone@CombatAttributeAbsDefense@GAME@@UEBAPEAVCombatAttribute@2@XZ");
+    getDefenseList=sym<Ptr>(game,"?GetDefense@CombatAttributeAccumulator@GAME@@QEBAAEBV?$vector@PEAVCombatAttribute@GAME@@@mem@@XZ");
+    addDefense=sym<AddDefense>(game,"?AddDefense@CombatAttributeAccumulator@GAME@@QEAAXPEAVCombatAttribute@2@@Z");
+    absDefenseVtable=sym<void*>(game,"??_7CombatAttributeAbsDefense@GAME@@6B@");
     objectId=sym<Id>(engine,"?GetObjectId@Object@GAME@@QEBAIXZ");
     getPlayStats=sym<Ptr>(game,"?GetPlayStats@Character@GAME@@QEAAAEAVPlayStats@2@XZ");
     getDeaths=sym<Id>(game,"?GetNumberOfDeaths@PlayStats@GAME@@QEBAIXZ");
@@ -443,6 +504,7 @@ static bool install(){
        ||!maxConstitution||!addConstitution||!refreshBioResources||!getSkillList||!getItemSkillList||!getSubSkillList
        ||!getMaxSkillCharges||!updateMaxSkillCharges||!normalizeSkillCharges||!incrementSkillCharges)return false;
     if(!gameEngine||!rootEngine||!getMain||!getGameInfo||!isMultiplayer||!maxLife||!maxMana||!reserveMana||!defenseCap||!objectId||!getFactionMgr||!isFoe||!endCooldown||!refreshCooldown||!forceSpeed||!originalRun||!originalAbsoluteRun)return false;
+    if(!constructAbsDefense||!cloneAbsDefense||!getDefenseList||!addDefense||!absDefenseVtable)return false;
     Hook hooks[]={
         HOOK("?Update@GameEngine@GAME@@QEAAXH@Z",updateHook,originalUpdate),
         HOOK("?GetRunSpeed@Character@GAME@@QEAA?BM_N@Z",getRunHook,originalGetRun),
@@ -451,6 +513,7 @@ static bool install(){
         HOOK("?SubtractLife@Character@GAME@@QEAAXMAEBUPlayStatsDamageType@2@_N_N@Z",lifeHook,originalLife),
         HOOK("?SubtractMana@Character@GAME@@QEAAXM@Z",manaHook,originalMana),
         HOOK("?StartCooldown@Skill@GAME@@QEAAX_N@Z",cooldownHook,originalCooldown),
+        HOOK("?ProcessDefense@CombatAttributeAccumulator@GAME@@QEAAXAEBVCharacter@2@AEBUReductionInfo@2@AEBUDamageScaleInfo@2@M@Z",processDefenseHook,originalProcessDefense),
         HOOK("?Process@CombatAttributeAbsDefense@GAME@@UEAAXAEBVCharacter@2@AEBUReductionInfo@2@AEBUDamageScaleInfo@2@M@Z",absHook,originalAbs),
         HOOK("?Process@CombatAttributeDurDefense@GAME@@UEAAXAEBVCharacter@2@AEBUReductionInfo@2@AEBUDamageScaleInfo@2@M@Z",durHook,originalDur),
         HOOK("?DesignerCalculatePhysicalDamageDefense@CombatManager@GAME@@QEBAMMMMM@Z",armorHook,originalArmor)

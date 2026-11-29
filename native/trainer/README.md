@@ -44,6 +44,12 @@ mana, constitution, skill cooldowns and all potion/skill charges. Cleanup runs
 after damage iteration and re-evaluates resource limits after removing effects.
 See `docs/lock-life-deaths.md` for the exact-build ABI and persistence limits.
 
+The 保底抗性 switch fills the ten damage resistances to the local character's
+per-type caps before the engine applies attack reductions. It seeds missing
+entries in the transient defense accumulator so zero resistance is covered,
+and passes existing overcap values through to the engine. The character sheet
+and incoming attacks use the same defense processing in both supported builds.
+
 MinHook sources and their full license are in `vendor/minhook/` and the packaged
 license copy is `LICENSES/MinHook-BSD.txt`.
 
@@ -62,7 +68,7 @@ notice expiry and heartbeat loss. They never open or inject into the game.
 
 Append `-RunInputTests` for hidden-window input regressions. They call the actual
 window procedure and DirectInput/Win32 detours with deterministic original-entry
-stubs, covering held-button close, F10, Escape, focus loss, cursor restoration,
+stubs, covering held-button close, popup hotkey, Escape, focus loss, cursor restoration,
 unchanged post-close mouse clicks/data, error propagation and notice-only input.
 They also cover Ctrl/Alt held across popup opening, releases in both Win32 and
 buffered DirectInput, all three close paths, popup-owned repeats after closing,

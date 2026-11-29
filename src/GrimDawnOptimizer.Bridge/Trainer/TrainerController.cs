@@ -237,8 +237,8 @@ public sealed class TrainerController : IDisposable
         if (_disposed || generation != _connectionGeneration || _session is null) return;
         try
         {
-            if (id == 12) { DisableAll(); return; }
-            if (id == 10) { _session.ToggleOverlay(); ++_overlayRevision; Dirty = true; return; }
+            if (id == TrainerHotkeys.DisableAllKey) { DisableAll(); return; }
+            if (id == TrainerHotkeys.OverlayKey) { _session.ToggleOverlay(); ++_overlayRevision; Dirty = true; return; }
             Poll();
             if (!_available || _session is null || id < 1 || id > TrainerFeatures.All.Length) return;
             _settings.SaveFeatures(_enabledFeatures ^ TrainerFeatures.All[id - 1].Flag);

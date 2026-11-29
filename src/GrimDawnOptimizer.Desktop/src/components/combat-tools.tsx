@@ -39,6 +39,7 @@ const featureOrder: TrainerFeatureId[] = [
   "cooldown",
   "autoHealth",
   "autoMana",
+  "maxResistance",
 ];
 
 export function CombatTools({ controller }: { controller: TrainerController }) {
@@ -131,7 +132,7 @@ export function CombatTools({ controller }: { controller: TrainerController }) {
             >
               <Power />
               全部关闭
-              <span className="combat-off-shortcut">Ctrl+Alt+F12</span>
+              <span className="combat-off-shortcut">Ctrl+Alt+F11</span>
             </Button>
           </div>
         </div>
@@ -319,7 +320,7 @@ export function CombatTools({ controller }: { controller: TrainerController }) {
       )}
       <div className="combat-footnote">
         <span>仅单人模式 · 适配 1.3.1.1</span>
-        <span>Ctrl+Alt+F10 呼出游戏弹窗 · 支持全屏 / 无边框 / 窗口化</span>
+        <span>Ctrl+Alt+F12 呼出游戏弹窗 · 支持全屏 / 无边框 / 窗口化</span>
       </div>
       <Dialog
         open={!!help}

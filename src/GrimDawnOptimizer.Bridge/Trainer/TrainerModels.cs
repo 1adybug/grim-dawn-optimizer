@@ -4,7 +4,7 @@ public sealed record TrainerFeatureDefinition(string Id, int Flag, string Title,
 
 public static class TrainerFeatures
 {
-    public const int Mask = 1951;
+    public const int Mask = 3999;
     public static readonly int[] MovementMultipliers = [2, 4, 8, 16];
     public static readonly string[] LifeModes = ["infinite", "lock"];
     public static readonly TrainerFeatureDefinition[] All =
@@ -17,7 +17,8 @@ public static class TrainerFeatures
         new("castSpeed", 256, "最大施法速度", "仅将施法速度提升至游戏允许的上限。", "Ctrl+Alt+F6"),
         new("cooldown", 16, "技能无冷却", "清除当前角色的技能冷却。", "Ctrl+Alt+F7"),
         new("autoHealth", 512, "自动加血", "缺失生命达到血药回复值且药水就绪时，自动使用 R 对应的血药技能。", "Ctrl+Alt+F8"),
-        new("autoMana", 1024, "自动回蓝", "扣除技能预留后，缺失可用蓝量达到蓝药回复值且药水就绪时，自动使用 E 对应的蓝药技能。", "Ctrl+Alt+F9")
+        new("autoMana", 1024, "自动回蓝", "扣除技能预留后，缺失可用蓝量达到蓝药回复值且药水就绪时，自动使用 E 对应的蓝药技能。", "Ctrl+Alt+F9"),
+        new("maxResistance", 2048, "保底抗性", "在敌人降抗结算前，将十类伤害抗性补至角色当前各自的减伤上限，保留已有超抗。", "Ctrl+Alt+F10")
     ];
 }
 

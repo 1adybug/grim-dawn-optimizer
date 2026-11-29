@@ -6,6 +6,7 @@ namespace GrimDawnOptimizer.Bridge.Trainer;
 /// is independent of the webview and does not require Windows Forms.</summary>
 public sealed class TrainerHotkeys : ITrainerHotkeys
 {
+    internal const int DisableAllKey = 11, OverlayKey = 12;
     private Thread? _thread;
     private uint _threadId;
     private bool _disposed;
@@ -23,7 +24,7 @@ public sealed class TrainerHotkeys : ITrainerHotkeys
                 _threadId = GetCurrentThreadId();
                 PeekMessage(out _, IntPtr.Zero, 0, 0, 0); // Create the thread message queue.
                 var failed = new List<string>();
-                foreach (var id in Enumerable.Range(1, 10).Append(12))
+                foreach (var id in Enumerable.Range(1, TrainerFeatures.All.Length).Append(DisableAllKey).Append(OverlayKey))
                 {
                     if (RegisterHotKey(IntPtr.Zero, id, 0x4003, (uint)(0x70 + id - 1))) registered.Add(id);
                     else failed.Add($"Ctrl+Alt+F{id}");

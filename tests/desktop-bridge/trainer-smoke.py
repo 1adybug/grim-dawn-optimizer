@@ -94,9 +94,10 @@ def exercise(executable: Path):
             all_off(bridge.request("trainerToggleOverlay", ok=False)["state"])
             assert first["autoConnect"]
             bridge.request("trainerSetAutoConnect", {"enabled": False})
-            expected = ["life", "mana", "kill", "moveSpeed", "attackSpeed", "castSpeed", "cooldown", "autoHealth", "autoMana"]
+            expected = ["life", "mana", "kill", "moveSpeed", "attackSpeed", "castSpeed", "cooldown", "autoHealth", "autoMana", "maxResistance"]
             assert [feature["id"] for feature in first["features"]] == expected
-            assert [feature["shortcut"] for feature in first["features"]] == [f"Ctrl+Alt+F{i}" for i in range(1, 10)]
+            assert [feature["shortcut"] for feature in first["features"]] == [f"Ctrl+Alt+F{i}" for i in range(1, 11)]
+            assert first["features"][-1]["title"] == "保底抗性"
             assert len(expected) == len({feature["id"] for feature in first["features"]})
 
             analysis = bridge.request("demo")["state"]
@@ -138,7 +139,7 @@ def exercise(executable: Path):
             bridge.wait_state(lambda state: not state.get("isBusy"))
             assert bridge.state["selectedCharacterId"] == analysis["selectedCharacterId"]
             assert bridge.state["canOptimize"]
-            bridge.request("trainerSetFeature", {"id": "mana", "enabled": True})
+            bridge.request("trainerSetFeature", {"id": "maxResistance", "enabled": True})
         finally:
             bridge.close()
 
@@ -150,7 +151,7 @@ def exercise(executable: Path):
             assert state["movementMultiplier"] == 16
             assert state["lifeMode"] == "lock"
             assert not state["autoConnect"]
-            assert state["features"][1]["enabled"], "Offline choices must persist without requesting game effects"
+            assert state["features"][-1]["id"] == "maxResistance" and state["features"][-1]["enabled"]
             assert state["sessionId"] != first["sessionId"]
         finally:
             reopened.close()

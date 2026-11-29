@@ -155,8 +155,8 @@ int main(){
     check(gameMessages==before+2,"popup-owned release stays blocked; next game click / release reach original procedure");
 
     openPopup();SendMessageW(window,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(100,100));
-    togglePopup();check(!opened&&!capturesInput()&&GetCapture()==nullptr&&context->InputEventsQueue.empty(),"F10 toggle uses complete close cleanup");
-    checkForwarding(mouseDevice,"F10 restores mouse state");
+    togglePopup();check(!opened&&!capturesInput()&&GetCapture()==nullptr&&context->InputEventsQueue.empty(),"Popup toggle uses complete close cleanup");
+    checkForwarding(mouseDevice,"Popup toggle restores mouse state");
     SetCapture(window);openPopup();closePopup();
     check(GetCapture()==window,"existing game-owned mouse capture is preserved");ReleaseCapture();
     openPopup();RECT latestClip{10,20,510,420};clipCursor(&latestClip);clipCalled=false;closePopup();

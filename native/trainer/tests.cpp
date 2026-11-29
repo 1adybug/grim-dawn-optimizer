@@ -37,9 +37,9 @@ struct MockChargedSkill {int charges,maximum,cooldown;int recalculatedMaximum=0;
 static MockChargedSkill healthPotionSkill{0,3,2000},manaPotionSkill{0,2,2000},evadeSkill{0,2,1000};
 static void* learnedSkills[]={&evadeSkill};
 static void* itemSkills[]={&healthPotionSkill,&manaPotionSkill};
-static EngineSkillList learnedSkillList{learnedSkills,learnedSkills+1,learnedSkills+1};
-static EngineSkillList itemSkillList{itemSkills,itemSkills+2,itemSkills+2};
-static EngineSkillList emptySkillList{};
+static EnginePointerList learnedSkillList{learnedSkills,learnedSkills+1,learnedSkills+1};
+static EnginePointerList itemSkillList{itemSkills,itemSkills+2,itemSkills+2};
+static EnginePointerList emptySkillList{};
 static bool insideEngineUpdate=false,debuffActive=false,temporaryBuffActive=false,durationDamageActive=false;
 static bool crowdControlActive=false,auraActive=false,damageFxActive=false;
 static bool resourceDebuffActive=false;
@@ -130,6 +130,98 @@ static bool DETOUR mockFoe(void* self DUMMY,void*,void*,bool){return true;}
 static void DETOUR mockProcess(void* self DUMMY,void*,void*,void*,float){}
 static void DETOUR mockEnd(void* self DUMMY,int time){assert(time==0);++refreshes;}
 static float DETOUR mockArmor(void* self DUMMY,float damage,float armor,float absorbed,float bonus){armorArgs[0]=damage;armorArgs[1]=armor;armorArgs[2]=absorbed;armorArgs[3]=bonus;return 0;}
+
+struct MockDefenseAccumulator {
+    void* entries[12]{};
+    EnginePointerList list{entries,entries,entries+12};
+    ~MockDefenseAccumulator(){
+        for(auto entry=list.begin;entry!=list.end;++entry)delete[] static_cast<unsigned char*>(*entry);
+    }
+};
+static void* DETOUR mockConstructDefense(void* attribute DUMMY,uint32_t type,float value){
+    at<void*>(attribute,0)=absDefenseVtable;
+    at<uint32_t>(attribute,AttributeTypeOffset)=type;
+    at<float>(attribute,Attr)=value;
+    return attribute;
+}
+static void* DETOUR mockCloneDefense(void* attribute DUMMY){
+    auto copy=new unsigned char[0x38];
+    memcpy(copy,attribute,0x38);
+    return copy;
+}
+static void* DETOUR mockDefenseList(void* accumulator DUMMY){
+    return &static_cast<MockDefenseAccumulator*>(accumulator)->list;
+}
+static void DETOUR mockAddDefense(void* accumulator DUMMY,void* attribute){
+    auto& list=static_cast<MockDefenseAccumulator*>(accumulator)->list;
+    assert(list.end!=list.capacity);
+    *list.end++=attribute;
+}
+static void DETOUR mockProcessAbs(void* attr DUMMY,void* owner,void* reduction,void*,float){
+    float& value=at<float>(attr,Attr);
+    value+=std::abs(value)*at<float>(attr,Attr+8)*.01f;
+    value-=at<float>(reduction,0)+std::abs(value)*at<float>(reduction,4)*.01f;
+    value=std::min(value,defenseCap(owner)+at<float>(attr,Attr+0xc));
+    at<float>(attr,Attr+8)=0.f;
+}
+static void DETOUR mockProcessDefenseList(void* accumulator DUMMY,void* owner,void* reduction,void* scale,float arg){
+    const auto& list=static_cast<MockDefenseAccumulator*>(accumulator)->list;
+    for(auto entry=list.begin;entry!=list.end;++entry)absHook(*entry TEST_EDX,owner,reduction,scale,arg);
+}
+static void testMaxResistance(SharedState& state){
+    absDefenseVtable=&state; // The mock only compares this identity.
+    constructAbsDefense=bindMock<DefenseConstructor>(mockConstructDefense);
+    cloneAbsDefense=bindMock<Ptr>(mockCloneDefense);
+    getDefenseList=bindMock<Ptr>(mockDefenseList);
+    addDefense=bindMock<AddDefense>(mockAddDefense);
+    originalProcessDefense=bindMock<DefProcess>(mockProcessDefenseList);
+    originalAbs=bindMock<DefProcess>(mockProcessAbs);
+    state.requested=MaxResistance;
+    maintainPlayer();
+    assert(state.applied==MaxResistance);
+
+    MockDefenseAccumulator accumulator;
+    float reduction[]{0.f,0.f};
+    processDefenseHook(&accumulator TEST_EDX,enemyMemory,reduction,nullptr,0.f);
+    assert(accumulator.list.begin==accumulator.list.end);
+    processDefenseHook(&accumulator TEST_EDX,playerMemory,reduction,nullptr,0.f);
+    assert(accumulator.list.end==accumulator.list.begin+DamageResistanceTypes.size());
+    for(size_t i=0;i<DamageResistanceTypes.size();++i){
+        assert(at<uint32_t>(accumulator.entries[i],AttributeTypeOffset)==DamageResistanceTypes[i]);
+        assert(at<float>(accumulator.entries[i],Attr)==95.f);
+    }
+
+    auto physical=accumulator.entries[0],fire=accumulator.entries[3],bleeding=accumulator.entries[9];
+    at<float>(physical,Attr)=-50.f;
+    at<float>(physical,Attr+0xc)=2.f;
+    at<float>(fire,Attr)=90.f;
+    at<float>(fire,Attr+8)=50.f; // Existing 135% remains available against reductions.
+    at<float>(bleeding,Attr)=20.f;
+    at<float>(bleeding,Attr+0xc)=10.f;
+    reduction[0]=45.f;
+    processDefenseHook(&accumulator TEST_EDX,playerMemory,reduction,nullptr,0.f);
+    assert(accumulator.list.end==accumulator.list.begin+DamageResistanceTypes.size());
+    assert(at<float>(physical,Attr)==52.f);
+    assert(at<float>(fire,Attr)==90.f);
+    assert(at<float>(bleeding,Attr)==55.f); // 100% suffices even with a higher configured cap.
+
+    alignas(void*) unsigned char unrelated[0x38]{};
+    constructAbsDefense(unrelated,0x2a,12.f);
+    reduction[0]=0.f;
+    absHook(unrelated TEST_EDX,playerMemory,reduction,nullptr,0.f);
+    assert(at<float>(unrelated,Attr)==12.f);
+    at<float>(fire,Attr)=15.f;
+    state.heartbeat=GetTickCount64()-4000;
+    absHook(fire TEST_EDX,playerMemory,reduction,nullptr,0.f);
+    assert(at<float>(fire,Attr)==15.f);
+    state.heartbeat=GetTickCount64();
+    state.requested=0;
+    maintainPlayer();
+    absHook(fire TEST_EDX,playerMemory,reduction,nullptr,0.f);
+    assert(at<float>(fire,Attr)==15.f);
+    originalAbs=bindMock<DefProcess>(mockProcess);
+}
+
 int main(){
     static SharedState state{};shared=&state;shared->heartbeat=GetTickCount64();
     gameEngine=&fakeEngine;rootEngine=&fakeEngine;
@@ -231,6 +323,7 @@ int main(){
     state.requested=0;maintainPlayer();
     at<float>(attr,Attr)=15;absHook(attr TEST_EDX,playerMemory,nullptr,nullptr,0);assert(at<float>(attr,Attr)==15);
     armorHook(cm TEST_EDX,1000,100,70,0);assert(armorArgs[1]==100 && armorArgs[2]==70);
+    testMaxResistance(state);
 
     // Normal damage still reaches the engine, including a hit that leaves 1 HP.
     state.lifeMode=PreventDeath;state.requested=Life;
@@ -420,5 +513,5 @@ int main(){
     assert(!enqueueOverlayAction(&state,DisableAll,0,0)&&state.uiDropped==1);
     assert(state.uiActions[0].type==SetMovement&&state.uiActions[31].value==4);
     state.uiRead=32;assert(enqueueOverlayAction(&state,DisableAll,0,0)&&state.uiActions[0].type==DisableAll);
-    std::cout<<"PASS: resources/reserved mana; movement multipliers; independent speeds/cache restore; lock life respawn recovery (debuff/aura/DoT/control/resources/cooldowns/charges), deferred cleanup, one death per update, switches/cancellation/overflow/fault; normal damage/healing; no revival; auto potions; local-only/expiry/multiplayer; retired flags; v7 ABI ("<<sizeof(void*)*8<<" bit).\n";
+    std::cout<<"PASS: resources/reserved mana; movement multipliers; independent speeds/cache restore; max damage resistances and overcap with native reductions; lock life respawn recovery (debuff/aura/DoT/control/resources/cooldowns/charges), deferred cleanup, one death per update, switches/cancellation/overflow/fault; normal damage/healing; no revival; auto potions; local-only/expiry/multiplayer; retired flags; v7 ABI ("<<sizeof(void*)*8<<" bit).\n";
 }

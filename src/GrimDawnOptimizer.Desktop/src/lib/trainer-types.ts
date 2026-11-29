@@ -7,7 +7,8 @@ export type TrainerFeatureId =
   | "castSpeed"
   | "cooldown"
   | "autoHealth"
-  | "autoMana";
+  | "autoMana"
+  | "maxResistance";
 
 export interface TrainerFeature {
   id: TrainerFeatureId;

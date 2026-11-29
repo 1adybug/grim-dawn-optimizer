@@ -276,11 +276,11 @@ bool frame(){
         ImGui::SetNextWindowPos({io.DisplaySize.x-size.x-8,8},ImGuiCond_Always);
         bool visible=opened;
         if(ImGui::Begin("实战工具###gdo-combat",&visible,ImGuiWindowFlags_NoCollapse|ImGuiWindowFlags_NoResize|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoSavedSettings)){
-            ImGui::TextDisabled("Ctrl+Alt+F10 / Esc 关闭 · DirectX %d",renderer);
+            ImGui::TextDisabled("Ctrl+Alt+F12 / Esc 关闭 · DirectX %d",renderer);
             if(state->status!=2)ImGui::TextWrapped("等待进入单人角色；功能偏好仍可保存。");
             ImGui::Separator();
             struct FeatureRow{int flag;const char* name;int shortcut;};
-            const FeatureRow features[]={{Life,"无限生命",1},{Mana,"无限蓝量",2},{Kill,"一击必杀",3},{MoveSpeed,"移动速度",4},{AttackSpeed,"最大攻击速度",5},{CastSpeed,"最大施法速度",6},{Cooldown,"技能无冷却",7},{AutoHealth,"自动加血",8},{AutoMana,"自动回蓝",9}};
+            const FeatureRow features[]={{Life,"无限生命",1},{Mana,"无限蓝量",2},{Kill,"一击必杀",3},{MoveSpeed,"移动速度",4},{AttackSpeed,"最大攻击速度",5},{CastSpeed,"最大施法速度",6},{Cooldown,"技能无冷却",7},{AutoHealth,"自动加血",8},{AutoMana,"自动回蓝",9},{MaxResistance,"保底抗性",10}};
             ImGui::BeginChild("features",{0,-54*uiScale},false);
             ImGui::BeginDisabled(state->uiWrite!=state->uiRead);
             for(auto feature:features){
@@ -305,7 +305,7 @@ bool frame(){
             if(state->uiDropped)ImGui::TextWrapped("操作过快，请等待当前操作完成后重试。");
             ImGui::EndChild();
             ImGui::Separator();
-            if(ImGui::Button("全部关闭  Ctrl+Alt+F12")){
+            if(ImGui::Button("全部关闭  Ctrl+Alt+F11")){
                 // Stop live effects immediately even if preference persistence fails.
                 InterlockedExchange(&state->requested,0);
                 InterlockedExchange(&state->overlayEmergency,1);
